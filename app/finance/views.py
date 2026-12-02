@@ -584,10 +584,11 @@ class InvoiceViewSet(TrashMixin, ListingMixin, viewsets.ModelViewSet):
 
     @action(detail=True, methods=["get"], url_path="download-invoice")
     def download_invoice(self, request, pk=None):
-        """Download the invoice PDF once it has been emailed to the client.
+        """Download the invoice PDF once it has been issued: emailed, or paid.
 
-        Until the first send it has no issue date or due date, so it is not
-        yet a document the client can be given.
+        An unsent draft has no issue or due date yet, so it is not a document
+        to give the client. A paid invoice is final even if it was marked paid
+        without being emailed first.
         """
         invoice = self.get_object()
         if invoice.status == "CANCELLED":
@@ -595,9 +596,9 @@ class InvoiceViewSet(TrashMixin, ListingMixin, viewsets.ModelViewSet):
                 {"detail": "Cancelled invoices cannot be downloaded."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        if invoice.sent_at is None:
+        if invoice.sent_at is None and invoice.status != "PAID":
             return Response(
-                {"detail": "Send the invoice by email before downloading it."},
+                {"detail": "Send the invoice or mark it paid before downloading it."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
         return FileResponse(

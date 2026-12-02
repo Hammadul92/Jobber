@@ -9,9 +9,10 @@ import {
   useSendPaymentConfirmationMutation,
   useMarkInvoiceUnpaidMutation,
 } from "../../../store";
-import { LuCircleCheck, LuLandmark } from "react-icons/lu";
+import { LuBan, LuCircleCheck, LuDownload, LuLandmark, LuMail, LuRotateCcw, LuSend } from "react-icons/lu";
 import SendInvoiceDialog from "./SendInvoiceDialog";
-import InvoiceDownloadMenu from "./InvoiceDownloadMenu";
+import InvoiceActionsMenu from "./InvoiceActionsMenu";
+import useInvoiceDownloads from "./useInvoiceDownloads";
 import { PAYMENT_OPTION_LABELS } from "../../../utils/paymentOptions";
 import SubmitButton from "../../../Components/ui/SubmitButton";
 import Input from "../../../Components/ui/Input";
@@ -39,10 +40,7 @@ const ACTION_BTN_BASE =
   "inline-flex items-center justify-center rounded-xl px-4 py-2 text-sm font-semibold shadow-sm transition disabled:cursor-not-allowed! disabled:opacity-60";
 
 const ACTION_BTN_STYLES = {
-  send: `${ACTION_BTN_BASE} border border-secondary bg-secondary text-white hover:bg-secondary/95`,
-  paid: `${ACTION_BTN_BASE} border border-accent bg-accent text-white hover:bg-[#ff7a1f]`,
-  unpaid: `${ACTION_BTN_BASE} border border-accent bg-white text-accent hover:bg-orange-50`,
-  cancel: `${ACTION_BTN_BASE} border border-rose-200 bg-rose-50 text-rose-600 hover:bg-rose-100`,
+  actions: `${ACTION_BTN_BASE} border border-secondary bg-secondary text-white hover:bg-secondary/95`,
   download: `${ACTION_BTN_BASE} border border-gray-200 bg-white text-slate-700 hover:border-secondary hover:text-secondary`,
 };
 
@@ -85,6 +83,14 @@ export default function Invoice({ token, role }) {
 
   const isLocked = status === "PAID" || invoiceData?.has_paid_payout;
   const canManage = invoiceData?.can_manage ?? role === "MANAGER";
+  const downloads = useInvoiceDownloads({
+    invoiceId: id,
+    invoiceNumber,
+    status,
+    wasSent: Boolean(invoiceData?.sent_at),
+    token,
+    onError: (message) => setAlert({ type: "danger", message }),
+  });
 
   useEffect(() => {
     if (invoiceData) {
@@ -166,7 +172,7 @@ export default function Invoice({ token, role }) {
         type: "success",
         message:
           newStatus === "PAID"
-            ? "Invoice marked as PAID. Email the client a receipt with Send Payment Confirmation, or download it from Download > Receipt."
+            ? "Invoice marked as PAID. Email the client a receipt with Send Payment Confirmation, or download it from Actions > Receipt PDF."
             : `Invoice marked as ${newStatus}.`,
       });
     } catch (err) {
@@ -266,11 +272,65 @@ export default function Invoice({ token, role }) {
   }
 
   const badgeClass = STATUS_STYLES[status] || STATUS_STYLES.DRAFT;
-  const disableSend = status === "CANCELLED" || isLocked || sendingInvoice;
-  const disableCancel = status === "CANCELLED" || isLocked;
   // Card payments leave a payout; those are reversed by refunding it instead.
   const canMarkUnpaid = status === "PAID" && !invoiceData?.has_paid_payout;
   const fieldClass = "mb-0 h-10 rounded-xl px-3 py-2 text-sm";
+
+  const sendAction = status === "PAID"
+    ? {
+        key: "confirmation",
+        label: invoiceData?.payment_confirmation_sent_at
+          ? "Resend payment confirmation"
+          : "Send payment confirmation",
+        icon: LuMail,
+        onSelect: () => setConfirmAction({ type: "confirmation" }),
+      }
+    : {
+        key: "send",
+        label: status === "SENT" ? "Resend invoice" : "Send invoice",
+        icon: LuSend,
+        disabledReason: status === "CANCELLED"
+          ? "Cancelled invoices cannot be sent."
+          : isLocked ? "A card payment is already recorded." : "",
+        onSelect: () => setConfirmAction({ type: "send" }),
+      };
+  const paymentAction = status === "PAID"
+    ? {
+        key: "unpaid",
+        label: "Mark unpaid",
+        icon: LuRotateCcw,
+        disabledReason: canMarkUnpaid ? "" : "Paid by card. Refund the payout instead.",
+        onSelect: handleMarkUnpaid,
+      }
+    : {
+        key: "paid",
+        label: "Mark paid",
+        icon: LuCircleCheck,
+        disabledReason: isLocked ? "A card payment is already recorded." : "",
+        onSelect: () => handleStatusChange("PAID"),
+      };
+  const managerActions = [
+    { title: "Email client", items: [sendAction] },
+    { title: "Payment", items: [paymentAction] },
+    { title: "Download", items: downloads.items },
+    {
+      items: [{
+        key: "cancel",
+        label: "Cancel invoice",
+        icon: LuBan,
+        danger: true,
+        disabledReason: status === "CANCELLED"
+          ? "This invoice is already cancelled."
+          : isLocked ? "Paid invoices cannot be cancelled." : "",
+        onSelect: () => handleStatusChange("CANCELLED"),
+      }],
+    },
+  ];
+  const actionsBusyLabel = sendingInvoice || sendingConfirmation
+    ? "Sending..."
+    : markingUnpaid || updatingInvoice
+      ? "Updating..."
+      : downloads.downloading ? "Downloading..." : null;
 
   return (
     <>
@@ -368,67 +428,13 @@ export default function Invoice({ token, role }) {
                 {paymentTerms ? ` • ${paymentTermsLabel(paymentTerms)}` : ""}
               </p>
               {role === "MANAGER" && (
-                <div className="mt-2 flex flex-wrap items-center gap-2 sm:justify-end">
-                  {status === "PAID" ? (
-                    <button
-                      type="button"
-                      className={ACTION_BTN_STYLES.send}
-                      disabled={sendingConfirmation}
-                      onClick={() => setConfirmAction({ type: "confirmation" })}
-                    >
-                      {sendingConfirmation
-                        ? "Sending..."
-                        : invoiceData?.payment_confirmation_sent_at
-                          ? "Resend Payment Confirmation"
-                          : "Send Payment Confirmation"}
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className={ACTION_BTN_STYLES.send}
-                      disabled={disableSend}
-                      onClick={() => setConfirmAction({ type: "send" })}
-                    >
-                      {sendingInvoice ? "Sending..." : status === "SENT" ? "Resend" : "Send"}
-                    </button>
-                  )}
-                  {status === "PAID" ? (
-                    <button
-                      type="button"
-                      className={ACTION_BTN_STYLES.unpaid}
-                      disabled={!canMarkUnpaid || markingUnpaid}
-                      title={canMarkUnpaid ? undefined : "Paid by card. Refund the payout instead."}
-                      onClick={handleMarkUnpaid}
-                    >
-                      {markingUnpaid ? "Updating..." : "Mark Unpaid"}
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className={ACTION_BTN_STYLES.paid}
-                      disabled={isLocked || updatingInvoice}
-                      onClick={() => handleStatusChange("PAID")}
-                    >
-                      Mark Paid
-                    </button>
-                  )}
-                  <InvoiceDownloadMenu
-                    invoiceId={id}
-                    invoiceNumber={invoiceNumber}
-                    status={status}
-                    wasSent={Boolean(invoiceData?.sent_at)}
-                    token={token}
-                    buttonClassName={ACTION_BTN_STYLES.download}
-                    onError={(message) => setAlert({ type: "danger", message })}
+                <div className="mt-2 sm:self-end">
+                  <InvoiceActionsMenu
+                    label="Actions"
+                    sections={managerActions}
+                    busyLabel={actionsBusyLabel}
+                    buttonClassName={ACTION_BTN_STYLES.actions}
                   />
-                  <button
-                    type="button"
-                    className={ACTION_BTN_STYLES.cancel}
-                    disabled={disableCancel || updatingInvoice}
-                    onClick={() => handleStatusChange("CANCELLED")}
-                  >
-                    Cancel Invoice
-                  </button>
                 </div>
               )}
             </div>
@@ -591,14 +597,12 @@ export default function Invoice({ token, role }) {
             paymentTerms={paymentTerms}
             refundedAmount={invoiceData?.refunded_amount}
             downloadMenu={
-              <InvoiceDownloadMenu
-                invoiceId={id}
-                invoiceNumber={invoiceNumber}
-                status={status}
-                wasSent={Boolean(invoiceData?.sent_at)}
-                token={token}
+              <InvoiceActionsMenu
+                label="Download"
+                icon={LuDownload}
+                sections={[{ items: downloads.items }]}
+                busyLabel={downloads.downloading ? "Downloading..." : null}
                 buttonClassName={ACTION_BTN_STYLES.download}
-                onError={(message) => setAlert({ type: "danger", message })}
               />
             }
           />

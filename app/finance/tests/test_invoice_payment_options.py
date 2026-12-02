@@ -217,6 +217,15 @@ class InvoiceDocumentDownloadTests(TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("Send the invoice", response.data["detail"])
 
+    def test_invoice_marked_paid_without_sending_downloads(self):
+        self.invoice.status = "PAID"
+        self.invoice.paid_at = timezone.now()
+        self.invoice.save()
+        self.assertIsNone(self.invoice.sent_at)
+        response = self.download("invoice")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(f"{self.invoice.invoice_number}-paid.pdf", response["Content-Disposition"])
+
     def test_sent_invoice_downloads_before_and_after_payment(self):
         self.invoice.status = "SENT"
         self.invoice.sent_at = timezone.now()
