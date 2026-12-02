@@ -1,4 +1,8 @@
-"""PDF copy of an invoice, attached to invoice and payment confirmation emails."""
+"""PDF copies of an invoice and of its payment receipt.
+
+The invoice is the bill and can be issued at any point before it is cancelled.
+The receipt confirms a payment, so it exists only once the invoice is paid.
+"""
 
 from decimal import Decimal
 from io import BytesIO
@@ -62,6 +66,16 @@ def invoice_pdf_filename(invoice):
     return f"{invoice.invoice_number}{suffix}.pdf"
 
 
+def receipt_pdf_filename(invoice):
+    return f"{invoice.invoice_number}-receipt.pdf"
+
+
+def card_transaction_id(invoice):
+    """The Stripe charge reference of a card payment, for matching statements."""
+    payout = invoice.payouts.filter(status__in=SETTLED_PAYOUT_STATUSES).order_by("-processed_at").first()
+    return payout.stripe_payment_intent_id if payout else None
+
+
 def _boxed(content, width, background=PAPER, border=LINE):
     table = Table([[content]], colWidths=[width])
     table.setStyle(TableStyle([
@@ -92,40 +106,147 @@ def _key_values(rows, styles, width):
     return table
 
 
-def build_invoice_pdf(invoice):
-    """Return the invoice as a PDF; a paid invoice includes its payment receipt."""
-    output = BytesIO()
+def _new_document(output, title, business):
     document = SimpleDocTemplate(
         output, pagesize=LETTER, rightMargin=42, leftMargin=42,
-        topMargin=34, bottomMargin=40,
-        title=f"Invoice {invoice.invoice_number}", author=invoice.business.name,
+        topMargin=34, bottomMargin=40, title=title, author=business.name,
     )
-    styles = _styles()
-    business = invoice.business
-    client = invoice.client
-    service = invoice.service
-    currency = invoice.currency
-    is_paid = invoice.status == "PAID"
-    content_left = document.leftMargin + 6
-    content_right = LETTER[0] - document.rightMargin - 6
-    width = content_right - content_left
+    left = document.leftMargin + 6
+    right = LETTER[0] - document.rightMargin - 6
+    return document, left, right
 
-    issued = _local(invoice.sent_at or invoice.created_at, business)
-    paid_at = _local(invoice.paid_at, business)
 
+def _page_decorator(footer_label, continued_label, reference, left, right):
     def draw_page(canvas, doc):
         canvas.saveState()
         canvas.setStrokeColor(LINE)
         canvas.setLineWidth(0.5)
-        canvas.line(content_left, 38, content_right, 38)
+        canvas.line(left, 38, right, 38)
         canvas.setFont("Helvetica", 7)
         canvas.setFillColor(MUTED)
-        canvas.drawString(content_left, 25, f"{business.name} | {'Paid invoice' if is_paid else 'Invoice'}")
-        canvas.drawRightString(content_right, 25, f"{invoice.invoice_number}  |  Page {doc.page}")
+        canvas.drawString(left, 25, footer_label)
+        canvas.drawRightString(right, 25, f"{reference}  |  Page {doc.page}")
         if doc.page > 1:
-            canvas.drawString(content_left, LETTER[1] - 25, "INVOICE - CONTINUED")
-            canvas.drawRightString(content_right, LETTER[1] - 25, invoice.invoice_number)
+            canvas.drawString(left, LETTER[1] - 25, continued_label)
+            canvas.drawRightString(right, LETTER[1] - 25, reference)
         canvas.restoreState()
+    return draw_page
+
+
+def _header(business, metadata, styles, width):
+    header = Table([[_paragraph(business.name, styles["title"]), metadata]], colWidths=[width * 0.64, width * 0.36])
+    header.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 0),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+        ("TOPPADDING", (0, 0), (-1, -1), 0),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 13),
+        ("LINEBELOW", (0, 0), (-1, -1), 2, ACCENT),
+    ]))
+    return header
+
+
+def _parties(business, client, styles, width, client_label):
+    """The business and the client side by side, as on any invoice or receipt."""
+    business_details = [
+        _paragraph("FROM", styles["label"]),
+        _paragraph(business.name, styles["name"]),
+        _paragraph(_text(_address(business)), styles["body"]),
+        _paragraph(f"Phone: {_text(business.phone)}", styles["body"]),
+        _paragraph(f"Email: {_text(business.email)}", styles["body"]),
+    ]
+    if business.business_number:
+        business_details.append(_paragraph(f"Business no.: {business.business_number}", styles["body"]))
+    client_details = [
+        _paragraph(client_label, styles["label"]),
+        _paragraph(client.company_name or client.name, styles["name"]),
+        *([_paragraph(client.name, styles["body"])] if client.company_name else []),
+        _paragraph(client.user.email, styles["body"]),
+        *([_paragraph(client.phone, styles["body"])] if client.phone else []),
+        _paragraph(_text(_billing_address(client), "Billing address not provided"), styles["body"]),
+    ]
+    contacts = Table([[business_details, client_details]], colWidths=[width / 2] * 2)
+    contacts.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 0),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 20),
+        ("TOPPADDING", (0, 0), (-1, -1), 0),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+    ]))
+    return contacts
+
+
+def _service_box(service, styles, width):
+    if not service:
+        return []
+    return [
+        _boxed([
+            _paragraph(service.service_name, styles["name"]),
+            _paragraph(f"Service address: {_text(_address(service))}", styles["body"]),
+        ], width),
+        Spacer(1, 12),
+    ]
+
+
+def _total_row(label, amount, styles, amount_style="label_right"):
+    return [_paragraph(label, styles["label"]), _paragraph(amount, styles[amount_style])]
+
+
+def _charge_rows(invoice, styles):
+    """Header, line items, subtotal, tax and total; callers add payment rows."""
+    currency = invoice.currency
+    rows = [[_paragraph("DESCRIPTION", styles["label"]), _paragraph("AMOUNT", styles["label_right"])]]
+    for item in invoice_line_items(invoice):
+        detail = [_paragraph(item.get("title") or "Service", styles["name"])]
+        if item.get("description"):
+            detail.append(_paragraph(item["description"], styles["body"]))
+        rows.append([detail, _paragraph(_money(item.get("price"), currency), styles["label_right"])])
+    rows.append(_total_row("SUBTOTAL", _money(invoice.subtotal, currency), styles))
+    if invoice.tax_amount:
+        tax_label = (invoice.business.tax_label or "Tax").upper()
+        rows.append([
+            _paragraph(f"{tax_label} ({invoice.tax_rate}%)", styles["label"]),
+            _paragraph(_money(invoice.tax_amount, currency), styles["label_right"]),
+        ])
+    rows.append(_total_row("TOTAL", _money(invoice.total_amount, currency), styles))
+    return rows
+
+
+def _charges_table(rows, width):
+    pricing = LongTable(rows, colWidths=[width * 0.72, width * 0.28], repeatRows=1)
+    pricing.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("BACKGROUND", (0, 0), (-1, 0), PAPER),
+        ("BACKGROUND", (0, -1), (-1, -1), PAPER),
+        ("BOX", (0, 0), (-1, -1), 0.6, LINE),
+        ("LINEBELOW", (0, 0), (-1, 0), 0.5, LINE),
+        ("LINEABOVE", (0, -1), (-1, -1), 0.8, LINE),
+        ("LINEBELOW", (0, 1), (-1, -2), 0.3, LINE),
+        ("LEFTPADDING", (0, 0), (-1, -1), 12),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 12),
+        ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+    ]))
+    return pricing
+
+
+def build_invoice_pdf(invoice):
+    """Return the invoice as a PDF; a paid invoice includes its payment receipt."""
+    output = BytesIO()
+    business = invoice.business
+    document, content_left, content_right = _new_document(output, f"Invoice {invoice.invoice_number}", business)
+    width = content_right - content_left
+    styles = _styles()
+    currency = invoice.currency
+    is_paid = invoice.status == "PAID"
+
+    issued = _local(invoice.sent_at or invoice.created_at, business)
+    paid_at = _local(invoice.paid_at, business)
+
+    draw_page = _page_decorator(
+        f"{business.name} | {'Paid invoice' if is_paid else 'Invoice'}",
+        "INVOICE - CONTINUED", invoice.invoice_number, content_left, content_right,
+    )
 
     status_badge = (
         '<font color="#047857"><b>PAID</b></font>' if is_paid
@@ -143,100 +264,22 @@ def build_invoice_pdf(invoice):
         metadata.append(_paragraph(f"Payment terms: {invoice.get_payment_terms_display()}", styles["meta"]))
     if is_paid and paid_at:
         metadata.append(_paragraph(f"Paid: {paid_at:%d %b %Y}", styles["meta"]))
-    header = Table([[_paragraph(business.name, styles["title"]), metadata]], colWidths=[width * 0.64, width * 0.36])
-    header.setStyle(TableStyle([
-        ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ("LEFTPADDING", (0, 0), (-1, -1), 0),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-        ("TOPPADDING", (0, 0), (-1, -1), 0),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 13),
-        ("LINEBELOW", (0, 0), (-1, -1), 2, ACCENT),
-    ]))
 
-    business_details = [
-        _paragraph("FROM", styles["label"]),
-        _paragraph(business.name, styles["name"]),
-        _paragraph(_text(_address(business)), styles["body"]),
-        _paragraph(f"Phone: {_text(business.phone)}", styles["body"]),
-        _paragraph(f"Email: {_text(business.email)}", styles["body"]),
+    story = [
+        _header(business, metadata, styles, width), Spacer(1, 15),
+        _parties(business, invoice.client, styles, width, "BILL TO"), Spacer(1, 15),
+        *_service_box(invoice.service, styles, width),
     ]
-    if business.business_number:
-        business_details.append(_paragraph(f"Business no.: {business.business_number}", styles["body"]))
-    client_details = [
-        _paragraph("BILL TO", styles["label"]),
-        _paragraph(client.company_name or client.name, styles["name"]),
-        *([_paragraph(client.name, styles["body"])] if client.company_name else []),
-        _paragraph(client.user.email, styles["body"]),
-        *([_paragraph(client.phone, styles["body"])] if client.phone else []),
-        _paragraph(_text(_billing_address(client), "Billing address not provided"), styles["body"]),
-    ]
-    contacts = Table([[business_details, client_details]], colWidths=[width / 2] * 2)
-    contacts.setStyle(TableStyle([
-        ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ("LEFTPADDING", (0, 0), (-1, -1), 0),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 20),
-        ("TOPPADDING", (0, 0), (-1, -1), 0),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
-    ]))
 
-    story = [header, Spacer(1, 15), contacts, Spacer(1, 15)]
-    if service:
-        story += [
-            _boxed([
-                _paragraph(service.service_name, styles["name"]),
-                _paragraph(f"Service address: {_text(_address(service))}", styles["body"]),
-            ], width),
-            Spacer(1, 12),
-        ]
-
-    rows = [[_paragraph("DESCRIPTION", styles["label"]), _paragraph("AMOUNT", styles["label_right"])]]
-    for item in invoice_line_items(invoice):
-        detail = [_paragraph(item.get("title") or "Service", styles["name"])]
-        if item.get("description"):
-            detail.append(_paragraph(item["description"], styles["body"]))
-        rows.append([detail, _paragraph(_money(item.get("price"), currency), styles["label_right"])])
-    rows.append([
-        _paragraph("SUBTOTAL", styles["label"]),
-        _paragraph(_money(invoice.subtotal, currency), styles["label_right"]),
-    ])
-    if invoice.tax_amount:
-        tax_label = (business.tax_label or "Tax").upper()
-        rows.append([
-            _paragraph(f"{tax_label} ({invoice.tax_rate}%)", styles["label"]),
-            _paragraph(_money(invoice.tax_amount, currency), styles["label_right"]),
-        ])
-    rows.append([
-        _paragraph("TOTAL", styles["label"]),
-        _paragraph(_money(invoice.total_amount, currency), styles["label_right"]),
-    ])
+    rows = _charge_rows(invoice, styles)
     refunded = refunded_total(invoice) if is_paid else Decimal("0")
     if is_paid:
-        rows.append([
-            _paragraph("AMOUNT PAID", styles["label"]),
-            _paragraph(_money(invoice.total_amount, currency), styles["label_right"]),
-        ])
+        rows.append(_total_row("AMOUNT PAID", _money(invoice.total_amount, currency), styles))
         if refunded:
-            rows.append([
-                _paragraph("REFUNDED", styles["label"]),
-                _paragraph(_money(refunded, currency), styles["label_right"]),
-            ])
+            rows.append(_total_row("REFUNDED", _money(refunded, currency), styles))
     balance = Decimal("0") if is_paid else invoice.total_amount
-    rows.append([_paragraph("BALANCE DUE", styles["label"]), _paragraph(_money(balance, currency), styles["amount"])])
-    pricing = LongTable(rows, colWidths=[width * 0.72, width * 0.28], repeatRows=1)
-    pricing.setStyle(TableStyle([
-        ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ("BACKGROUND", (0, 0), (-1, 0), PAPER),
-        ("BACKGROUND", (0, -1), (-1, -1), PAPER),
-        ("BOX", (0, 0), (-1, -1), 0.6, LINE),
-        ("LINEBELOW", (0, 0), (-1, 0), 0.5, LINE),
-        ("LINEABOVE", (0, -1), (-1, -1), 0.8, LINE),
-        ("LINEBELOW", (0, 1), (-1, -2), 0.3, LINE),
-        ("LEFTPADDING", (0, 0), (-1, -1), 12),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 12),
-        ("TOPPADDING", (0, 0), (-1, -1), 4),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-    ]))
-    story += [pricing, Spacer(1, 14)]
+    rows.append(_total_row("BALANCE DUE", _money(balance, currency), styles, "amount"))
+    story += [_charges_table(rows, width), Spacer(1, 14)]
 
     inner = width - 24
     if is_paid:
@@ -295,6 +338,82 @@ def build_invoice_pdf(invoice):
         Spacer(1, 10),
         Paragraph(
             f"Questions about this invoice? Contact {escape(business.name)} at {escape(_text(business.email))}.",
+            styles["small"],
+        ),
+    ]
+
+    document.build(story, onFirstPage=draw_page, onLaterPages=draw_page)
+    output.seek(0)
+    return output
+
+
+def build_receipt_pdf(invoice):
+    """Return the payment receipt for a paid invoice as a PDF.
+
+    A receipt is proof of payment: who paid whom, how much, when and how, and
+    what it paid for. It is never issued for an unpaid invoice.
+    """
+    if invoice.status != "PAID":
+        raise ValueError("A receipt can only be issued for a paid invoice.")
+    output = BytesIO()
+    business = invoice.business
+    document, content_left, content_right = _new_document(
+        output, f"Receipt for invoice {invoice.invoice_number}", business,
+    )
+    width = content_right - content_left
+    styles = _styles()
+    currency = invoice.currency
+    paid_at = _local(invoice.paid_at, business)
+    paid_on = f"{paid_at:%B %d, %Y}" if paid_at else "-"
+    refunded = refunded_total(invoice)
+    transaction_id = card_transaction_id(invoice) if paid_by_card(invoice) else None
+
+    draw_page = _page_decorator(
+        f"{business.name} | Payment receipt", "RECEIPT - CONTINUED",
+        invoice.invoice_number, content_left, content_right,
+    )
+
+    metadata = [
+        _paragraph("PAYMENT RECEIPT", styles["meta"]),
+        _paragraph(invoice.invoice_number, styles["reference"]),
+        Paragraph('<font color="#047857"><b>PAID</b></font>', styles["meta"]),
+        _paragraph(f"Date paid: {paid_at:%d %b %Y}" if paid_at else "Date paid: -", styles["meta"]),
+    ]
+
+    payment_rows = [
+        ("Amount paid", _money(invoice.total_amount, currency)),
+        ("Date paid", paid_on),
+        ("Payment method", payment_method_label(invoice)),
+        ("Invoice", invoice.invoice_number),
+    ]
+    if transaction_id:
+        payment_rows.append(("Transaction ID", transaction_id))
+    if refunded:
+        payment_rows += [
+            ("Refunded", _money(refunded, currency)),
+            ("Net amount paid", _money(invoice.total_amount - refunded, currency)),
+        ]
+    summary = _boxed([
+        Paragraph("PAYMENT RECEIVED - THANK YOU", styles["signed"]),
+        Spacer(1, 5),
+        _key_values(payment_rows, styles, width - 24),
+    ], width, background=PAID_BACKGROUND, border=PAID_LINE)
+
+    rows = _charge_rows(invoice, styles)
+    rows.append(_total_row("AMOUNT PAID", _money(invoice.total_amount, currency), styles))
+    if refunded:
+        rows.append(_total_row("REFUNDED", _money(refunded, currency), styles))
+    rows.append(_total_row("BALANCE DUE", _money(0, currency), styles, "amount"))
+
+    story = [
+        _header(business, metadata, styles, width), Spacer(1, 15),
+        _parties(business, invoice.client, styles, width, "RECEIVED FROM"), Spacer(1, 15),
+        KeepTogether([summary]), Spacer(1, 14),
+        *_service_box(invoice.service, styles, width),
+        _charges_table(rows, width), Spacer(1, 10),
+        Paragraph(
+            f"This receipt confirms payment of invoice {escape(invoice.invoice_number)}. "
+            f"Questions about this payment? Contact {escape(business.name)} at {escape(_text(business.email))}.",
             styles["small"],
         ),
     ]

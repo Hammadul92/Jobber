@@ -2,7 +2,10 @@ from django.conf import settings
 
 from core.emails import send_branded_email
 from core.payment_terms import business_local_date
-from finance.pdf import build_invoice_pdf, invoice_pdf_filename, payment_method_label, refunded_total
+from finance.pdf import (
+    build_invoice_pdf, build_receipt_pdf, invoice_pdf_filename, payment_method_label, receipt_pdf_filename,
+    refunded_total,
+)
 from user.utils import generate_magic_login_token
 
 
@@ -13,6 +16,11 @@ def _amount(invoice):
 def _invoice_pdf_attachment(invoice):
     with build_invoice_pdf(invoice) as pdf:
         return (invoice_pdf_filename(invoice), pdf.read(), "application/pdf")
+
+
+def _receipt_pdf_attachment(invoice):
+    with build_receipt_pdf(invoice) as pdf:
+        return (receipt_pdf_filename(invoice), pdf.read(), "application/pdf")
 
 
 def send_invoice_email(invoice):
@@ -122,7 +130,7 @@ def send_invoice_email(invoice):
 
 
 def send_payment_confirmation_email(invoice):
-    """Send the client a payment receipt with the paid invoice PDF attached."""
+    """Send the client a payment confirmation with the receipt and paid invoice PDFs attached."""
     business = invoice.business
     client = invoice.client
     paid_on = invoice.paid_at
@@ -146,7 +154,7 @@ def send_payment_confirmation_email(invoice):
         f"Payment Method: {method}\n"
         f"{refund_line}"
         f"Balance Due: $0.00 {invoice.currency}\n\n"
-        "A PDF copy of the paid invoice is attached for your records.\n\n"
+        "Your payment receipt and a copy of the paid invoice are attached for your records.\n\n"
         f"Thank you for your business,\n{business.name}"
     )
     send_branded_email(
@@ -159,7 +167,7 @@ def send_payment_confirmation_email(invoice):
             f"Hello {client.name},",
             f"{business.name} has received your payment for invoice {invoice.invoice_number}, "
             f"and {settled}.",
-            "A PDF copy of the paid invoice is attached for your records.",
+            "Your payment receipt and a copy of the paid invoice are attached for your records.",
         ],
         details=[
             {"label": "Invoice", "value": invoice.invoice_number},
@@ -177,7 +185,7 @@ def send_payment_confirmation_email(invoice):
         reply_to=[business.email],
         brand_name=business.name,
         brand_logo=business.logo,
-        attachments=[_invoice_pdf_attachment(invoice)],
+        attachments=[_receipt_pdf_attachment(invoice), _invoice_pdf_attachment(invoice)],
     )
 
 

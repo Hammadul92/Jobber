@@ -11,6 +11,7 @@ import {
 } from "../../../store";
 import { LuCircleCheck, LuLandmark } from "react-icons/lu";
 import SendInvoiceDialog from "./SendInvoiceDialog";
+import InvoiceDownloadMenu from "./InvoiceDownloadMenu";
 import { PAYMENT_OPTION_LABELS } from "../../../utils/paymentOptions";
 import SubmitButton from "../../../Components/ui/SubmitButton";
 import Input from "../../../Components/ui/Input";
@@ -42,6 +43,7 @@ const ACTION_BTN_STYLES = {
   paid: `${ACTION_BTN_BASE} border border-accent bg-accent text-white hover:bg-[#ff7a1f]`,
   unpaid: `${ACTION_BTN_BASE} border border-accent bg-white text-accent hover:bg-orange-50`,
   cancel: `${ACTION_BTN_BASE} border border-rose-200 bg-rose-50 text-rose-600 hover:bg-rose-100`,
+  download: `${ACTION_BTN_BASE} border border-gray-200 bg-white text-slate-700 hover:border-secondary hover:text-secondary`,
 };
 
 export default function Invoice({ token, role }) {
@@ -164,7 +166,7 @@ export default function Invoice({ token, role }) {
         type: "success",
         message:
           newStatus === "PAID"
-            ? "Invoice marked as PAID. Use Send Payment Confirmation to email the client a receipt."
+            ? "Invoice marked as PAID. Email the client a receipt with Send Payment Confirmation, or download it from Download > Receipt."
             : `Invoice marked as ${newStatus}.`,
       });
     } catch (err) {
@@ -276,7 +278,7 @@ export default function Invoice({ token, role }) {
         open={role === "MANAGER" && ["save", "confirmation"].includes(confirmAction?.type)}
         detail={
           confirmAction?.type === "confirmation"
-            ? `Email ${clientName || "the customer"} a payment confirmation for invoice ${invoiceNumber || ""} with the paid invoice PDF attached.`
+            ? `Email ${clientName || "the customer"} a payment confirmation for invoice ${invoiceNumber || ""} with the receipt and paid invoice PDFs attached.`
             : `Send invoice ${invoiceNumber || ""} to ${clientName || "the customer"}.`
         }
         onYes={() => {
@@ -410,6 +412,15 @@ export default function Invoice({ token, role }) {
                       Mark Paid
                     </button>
                   )}
+                  <InvoiceDownloadMenu
+                    invoiceId={id}
+                    invoiceNumber={invoiceNumber}
+                    status={status}
+                    wasSent={Boolean(invoiceData?.sent_at)}
+                    token={token}
+                    buttonClassName={ACTION_BTN_STYLES.download}
+                    onError={(message) => setAlert({ type: "danger", message })}
+                  />
                   <button
                     type="button"
                     className={ACTION_BTN_STYLES.cancel}
@@ -579,6 +590,17 @@ export default function Invoice({ token, role }) {
             dueDate={dueDate}
             paymentTerms={paymentTerms}
             refundedAmount={invoiceData?.refunded_amount}
+            downloadMenu={
+              <InvoiceDownloadMenu
+                invoiceId={id}
+                invoiceNumber={invoiceNumber}
+                status={status}
+                wasSent={Boolean(invoiceData?.sent_at)}
+                token={token}
+                buttonClassName={ACTION_BTN_STYLES.download}
+                onError={(message) => setAlert({ type: "danger", message })}
+              />
+            }
           />
         </div>
       )}
@@ -614,6 +636,7 @@ function CustomerView({
   dueDate,
   paymentTerms,
   refundedAmount,
+  downloadMenu,
 }) {
   const hasRefund = Number.parseFloat(refundedAmount || 0) > 0;
   const calculatedTax = (
@@ -635,6 +658,7 @@ function CustomerView({
           <p className="mt-2 text-sm text-slate-500 md:text-base">
             Issued by {businessName} for {clientName}
           </p>
+          <div className="mt-4">{downloadMenu}</div>
         </div>
 
         <div className="min-w-[220px] rounded-2xl bg-secondary px-5 py-4 text-right text-white shadow-sm">

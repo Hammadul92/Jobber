@@ -12,7 +12,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from core.models import Client, Invoice, Payout, Service
-from finance.pdf import build_invoice_pdf
+from finance.pdf import build_invoice_pdf, build_receipt_pdf
 from finance.tests.test_finance_api import create_business
 
 
@@ -139,9 +139,14 @@ class InvoicePaymentOptionTests(TestCase):
         self.assertIn("Payment received", message.subject)
         self.assertIn("Interac e-Transfer", message.body)
         self.assertIn("Balance Due: $0.00 CAD", message.body)
-        name, content, _ = message.attachments[0]
-        self.assertEqual(name, f"{self.invoice.invoice_number}-paid.pdf")
-        self.assertTrue(content.startswith(b"%PDF"))
+        # Tuples are the PDFs; the branded template may add its logo as a MIME part.
+        pdfs = [attachment for attachment in message.attachments if isinstance(attachment, tuple)]
+        self.assertEqual([name for name, _, _ in pdfs], [
+            f"{self.invoice.invoice_number}-receipt.pdf", f"{self.invoice.invoice_number}-paid.pdf",
+        ])
+        for _, content, mimetype in pdfs:
+            self.assertEqual(mimetype, "application/pdf")
+            self.assertTrue(content.startswith(b"%PDF"))
 
     def test_mark_unpaid_clears_confirmation(self):
         self.invoice.status = "PAID"
@@ -188,3 +193,90 @@ class InvoicePaymentOptionTests(TestCase):
         self.assertEqual(response.status_code, 200, response.data)
         self.business.refresh_from_db()
         self.assertEqual(self.business.etransfer_email, "new-pay@example.com")
+
+
+class InvoiceDocumentDownloadTests(TestCase):
+    """Invoice and receipt PDFs downloaded to send by hand."""
+
+    setUp = InvoicePaymentOptionTests.setUp  # same manager, client, service and draft invoice
+
+    def download(self, document):
+        return self.api.get(reverse(f"finance:invoice-download-{document}", args=[self.invoice.pk]))
+
+    def mark_paid(self):
+        self.invoice.status = "PAID"
+        self.invoice.sent_at = timezone.now()
+        self.invoice.paid_at = timezone.now()
+        self.invoice.save()
+
+    def body(self, response):
+        return b"".join(response.streaming_content)
+
+    def test_unsent_invoice_does_not_download(self):
+        response = self.download("invoice")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("Send the invoice", response.data["detail"])
+
+    def test_sent_invoice_downloads_before_and_after_payment(self):
+        self.invoice.status = "SENT"
+        self.invoice.sent_at = timezone.now()
+        self.invoice.save()
+        response = self.download("invoice")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "application/pdf")
+        self.assertIn(f'filename="{self.invoice.invoice_number}.pdf"', response["Content-Disposition"])
+        self.assertTrue(self.body(response).startswith(b"%PDF"))
+        self.mark_paid()
+        response = self.download("invoice")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(f"{self.invoice.invoice_number}-paid.pdf", response["Content-Disposition"])
+
+    def test_cancelled_invoice_does_not_download(self):
+        self.invoice.status = "CANCELLED"
+        self.invoice.sent_at = timezone.now()
+        self.invoice.save(update_fields=["status", "sent_at"])
+        self.assertEqual(self.download("invoice").status_code, 400)
+
+    def test_receipt_needs_a_paid_invoice(self):
+        for status_value in ("DRAFT", "SENT", "CANCELLED"):
+            self.invoice.status = status_value
+            self.invoice.save(update_fields=["status"])
+            with self.subTest(status=status_value):
+                self.assertEqual(self.download("receipt").status_code, 400)
+        with self.assertRaises(ValueError):
+            build_receipt_pdf(self.invoice)
+
+    def test_receipt_downloads_once_paid(self):
+        self.mark_paid()
+        response = self.download("receipt")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "application/pdf")
+        self.assertIn(f"{self.invoice.invoice_number}-receipt.pdf", response["Content-Disposition"])
+        self.assertTrue(self.body(response).startswith(b"%PDF"))
+
+    def test_client_downloads_own_sent_invoice_and_receipt_but_not_drafts(self):
+        self.api.force_authenticate(self.client_user)
+        self.assertEqual(self.download("invoice").status_code, 404)
+        self.mark_paid()
+        self.assertEqual(self.download("invoice").status_code, 200)
+        self.assertEqual(self.download("receipt").status_code, 200)
+
+    def test_other_business_cannot_download(self):
+        self.mark_paid()
+        outsider = get_user_model().objects.create_user("outsider@example.com", "test123", role="MANAGER")
+        create_business(owner=outsider)
+        self.api.force_authenticate(outsider)
+        self.assertEqual(self.download("invoice").status_code, 404)
+        self.assertEqual(self.download("receipt").status_code, 404)
+
+    def test_receipt_for_refunded_card_payment_builds(self):
+        self.mark_paid()
+        self.invoice.notes = "Thanks <for> & your business"
+        self.invoice.save(update_fields=["notes"])
+        Payout.objects.create(
+            business=self.business, invoice=self.invoice, amount=Decimal("105.00"), currency="CAD",
+            status="PARTIALLY_REFUNDED", stripe_payment_intent_id="pi_test_123",
+            refunded_amount=Decimal("5.00"), processed_at=timezone.now(),
+        )
+        with build_receipt_pdf(self.invoice) as pdf:
+            self.assertTrue(pdf.read().startswith(b"%PDF"))
