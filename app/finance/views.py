@@ -6,6 +6,7 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import Exists, OuterRef, Q
+from django.http import FileResponse
 from django.utils import timezone
 
 from rest_framework import status, viewsets, mixins
@@ -24,6 +25,7 @@ from core.models import (
 )
 from core.payment_terms import business_local_date, prepare_first_send
 from finance import serializers, emails
+from finance.pdf import build_invoice_pdf, build_receipt_pdf, invoice_pdf_filename, receipt_pdf_filename
 from finance.stripe_connect import create_merchant_account, create_onboarding_link
 from finance.payment_methods import get_client_payment_method, usable_cards_for_user
 
@@ -579,6 +581,43 @@ class InvoiceViewSet(TrashMixin, ListingMixin, viewsets.ModelViewSet):
         invoice.payment_confirmation_sent_at = timezone.now()
         invoice.save(update_fields=["payment_confirmation_sent_at"])
         return Response(self.get_serializer(invoice).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["get"], url_path="download-invoice")
+    def download_invoice(self, request, pk=None):
+        """Download the invoice PDF once it has been emailed to the client.
+
+        Until the first send it has no issue date or due date, so it is not
+        yet a document the client can be given.
+        """
+        invoice = self.get_object()
+        if invoice.status == "CANCELLED":
+            return Response(
+                {"detail": "Cancelled invoices cannot be downloaded."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if invoice.sent_at is None:
+            return Response(
+                {"detail": "Send the invoice by email before downloading it."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return FileResponse(
+            build_invoice_pdf(invoice), as_attachment=True,
+            filename=invoice_pdf_filename(invoice), content_type="application/pdf",
+        )
+
+    @action(detail=True, methods=["get"], url_path="download-receipt")
+    def download_receipt(self, request, pk=None):
+        """Download the payment receipt; only a paid invoice has one."""
+        invoice = self.get_object()
+        if invoice.status != "PAID":
+            return Response(
+                {"detail": "A receipt is available once the invoice is marked paid."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return FileResponse(
+            build_receipt_pdf(invoice), as_attachment=True,
+            filename=receipt_pdf_filename(invoice), content_type="application/pdf",
+        )
 
     @action(detail=True, methods=["post"], url_path="make-payment")
     @transaction.atomic
