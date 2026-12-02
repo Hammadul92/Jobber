@@ -9,6 +9,7 @@ import {
 import LoadingScreen from "../../../Components/ui/LoadingScreen";
 import RecordsTable from "../../../Components/ui/RecordsTable";
 import RecordLink from "../../../Components/ui/RecordLink";
+import BillingPeriodBadge from "../../../Components/ui/BillingPeriodBadge";
 import BulkActionBar from "../../../Components/ui/BulkActionBar";
 import { pluralize } from "../../../utils/pluralize";
 import TablePagination from "../../../Components/ui/TablePagination";
@@ -79,6 +80,7 @@ function exportInvoicesCsv(filename, rows) {
     "Business",
     "Client",
     "Service",
+    "Billing Period",
     "Total",
     "Status",
     "Due Date",
@@ -89,6 +91,7 @@ function exportInvoicesCsv(filename, rows) {
     row.business_name,
     row.client_name,
     row.service_name,
+    row.billing_period ? `${row.billing_period.cycle}: ${row.billing_period.label}` : "",
     row.total_amount,
     displayStatus(row),
     row.due_date ? formatDate(row.due_date) : "",
@@ -211,9 +214,12 @@ export default function InvoiceDatatable({ token, role, onAddInvoice }) {
       sortKey: "invoice_number",
       className: "px-4 py-3 font-semibold text-slate-900",
       render: (row) => (
-        <RecordLink to={`/user/business/invoice/${row.id}`} className="text-slate-900">
-          {row.invoice_number}
-        </RecordLink>
+        <span className="inline-flex flex-col items-start gap-1">
+          <RecordLink to={`/user/business/invoice/${row.id}`} className="text-slate-900">
+            {row.invoice_number}
+          </RecordLink>
+          <BillingPeriodBadge period={row.billing_period} />
+        </span>
       ),
     },
     { key: "business", title: "Business", render: (row) => row.business_name },

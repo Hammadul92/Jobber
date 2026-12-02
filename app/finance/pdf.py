@@ -15,6 +15,7 @@ from reportlab.lib.pagesizes import LETTER
 from reportlab.platypus import KeepTogether, LongTable, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from core.pricing import invoice_line_items
+from operations.recurring_invoices import billing_cycle_label, billing_period_label, invoice_billing_period
 from operations.pdf import (
     LINE, MUTED, PAPER, _address, _billing_address, _paragraph, _section, _styles, _text,
 )
@@ -176,16 +177,36 @@ def _parties(business, client, styles, width, client_label):
     return contacts
 
 
-def _service_box(service, styles, width):
+def _billing_period(invoice):
+    """("Monthly", "December 2026", "Dec 1, 2026 - Dec 31, 2026") for a subscription invoice, else None."""
+    period = invoice_billing_period(invoice)
+    if period is None:
+        return None
+    start, end = period
+    return (
+        billing_cycle_label(invoice.service), billing_period_label(start, end),
+        f"{start:%b} {start.day}, {start.year} - {end:%b} {end.day}, {end.year}",
+    )
+
+
+def _service_box(invoice, styles, width):
+    service = invoice.service
     if not service:
         return []
-    return [
-        _boxed([
-            _paragraph(service.service_name, styles["name"]),
-            _paragraph(f"Service address: {_text(_address(service))}", styles["body"]),
-        ], width),
-        Spacer(1, 12),
+    lines = [
+        _paragraph(service.service_name, styles["name"]),
+        _paragraph(f"Service address: {_text(_address(service))}", styles["body"]),
     ]
+    period = _billing_period(invoice)
+    if period:
+        cycle, _, dates = period
+        lines.append(_paragraph(f"{cycle} subscription - billing period {dates}", styles["body"]))
+    return [_boxed(lines, width), Spacer(1, 12)]
+
+
+def _period_meta(invoice, styles):
+    period = _billing_period(invoice)
+    return [_paragraph(f"Period: {period[1]}", styles["meta"])] if period else []
 
 
 def _total_row(label, amount, styles, amount_style="label_right"):
@@ -257,6 +278,7 @@ def build_invoice_pdf(invoice):
         _paragraph(invoice.invoice_number, styles["reference"]),
         Paragraph(status_badge, styles["meta"]),
         _paragraph(f"Issued: {issued:%d %b %Y}", styles["meta"]),
+        *_period_meta(invoice, styles),
     ]
     if invoice.due_date:
         metadata.append(_paragraph(f"Due: {invoice.due_date:%d %b %Y}", styles["meta"]))
@@ -268,7 +290,7 @@ def build_invoice_pdf(invoice):
     story = [
         _header(business, metadata, styles, width), Spacer(1, 15),
         _parties(business, invoice.client, styles, width, "BILL TO"), Spacer(1, 15),
-        *_service_box(invoice.service, styles, width),
+        *_service_box(invoice, styles, width),
     ]
 
     rows = _charge_rows(invoice, styles)
@@ -378,6 +400,7 @@ def build_receipt_pdf(invoice):
         _paragraph(invoice.invoice_number, styles["reference"]),
         Paragraph('<font color="#047857"><b>PAID</b></font>', styles["meta"]),
         _paragraph(f"Date paid: {paid_at:%d %b %Y}" if paid_at else "Date paid: -", styles["meta"]),
+        *_period_meta(invoice, styles),
     ]
 
     payment_rows = [
@@ -409,7 +432,7 @@ def build_receipt_pdf(invoice):
         _header(business, metadata, styles, width), Spacer(1, 15),
         _parties(business, invoice.client, styles, width, "RECEIVED FROM"), Spacer(1, 15),
         KeepTogether([summary]), Spacer(1, 14),
-        *_service_box(invoice.service, styles, width),
+        *_service_box(invoice, styles, width),
         _charges_table(rows, width), Spacer(1, 10),
         Paragraph(
             f"This receipt confirms payment of invoice {escape(invoice.invoice_number)}. "

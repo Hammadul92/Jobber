@@ -19,6 +19,7 @@ import Input from "../../../Components/ui/Input";
 import Textarea from "../../../Components/ui/Textarea";
 import LoadingScreen from "../../../Components/ui/LoadingScreen";
 import RecordLink from "../../../Components/ui/RecordLink";
+import BillingPeriodBadge from "../../../Components/ui/BillingPeriodBadge";
 import { formatDate } from "../../../utils/formatDate";
 import { setTopbar, resetTopbar } from "../../../store/topbarSlice";
 import { formatAddress } from "../../../utils/formatAddress";
@@ -402,6 +403,7 @@ export default function Invoice({ token, role }) {
                     Paid {formatDate(paidAt)}
                   </span>
                 )}
+                <BillingPeriodBadge period={invoiceData?.billing_period} className="py-1" />
                 {invoiceData?.sent_at && PAYMENT_OPTION_LABELS[invoiceData.payment_option] && (
                   <span className="rounded-full bg-slate-100 px-3 py-1 text-[11px] font-semibold uppercase text-slate-600">
                     Via {PAYMENT_OPTION_LABELS[invoiceData.payment_option]}
@@ -662,6 +664,7 @@ function CustomerView({
           <p className="mt-2 text-sm text-slate-500 md:text-base">
             Issued by {businessName} for {clientName}
           </p>
+          <BillingPeriodBadge period={invoiceData?.billing_period} className="mt-2 py-1" />
           <div className="mt-4">{downloadMenu}</div>
         </div>
 

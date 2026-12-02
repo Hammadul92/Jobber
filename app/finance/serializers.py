@@ -8,6 +8,7 @@ from core.models import BankingInformation, Invoice, Payout
 from core.pricing import invoice_line_items, line_items_total, quote_line_items, service_line_items, tax_amount_for
 from core.payment_terms import business_local_date
 from finance.payment_methods import get_client_payment_method
+from operations.recurring_invoices import billing_cycle_label, billing_period_label, invoice_billing_period
 
 
 class BankingInformationSerializer(serializers.ModelSerializer):
@@ -88,6 +89,7 @@ class InvoiceSerializer(OwnedRelationsMixin, BusinessTimezoneMixin, serializers.
     payout_id = serializers.SerializerMethodField()
 
     refunded_amount = serializers.SerializerMethodField()
+    billing_period = serializers.SerializerMethodField()
 
     class Meta:
         model = Invoice
@@ -116,6 +118,7 @@ class InvoiceSerializer(OwnedRelationsMixin, BusinessTimezoneMixin, serializers.
             "has_paid_payout",
             "payout_id",
             "refunded_amount",
+            "billing_period",
             "client_name",
             "client_company_name",
             "billing_street_address", "billing_city", "billing_province_state",
@@ -145,6 +148,17 @@ class InvoiceSerializer(OwnedRelationsMixin, BusinessTimezoneMixin, serializers.
 
     def get_line_items_locked(self, obj):
         return obj.line_items is not None
+
+    def get_billing_period(self, obj):
+        """The subscription period this invoice bills; None for one-time work."""
+        period = invoice_billing_period(obj)
+        if period is None:
+            return None
+        start, end = period
+        return {
+            "start": start.isoformat(), "end": end.isoformat(), "label": billing_period_label(start, end),
+            "cycle": billing_cycle_label(obj.service),
+        }
 
     def get_refunded_amount(self, obj):
         """Refunds leave the invoice paid; this shows how much was returned."""

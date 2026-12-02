@@ -289,3 +289,62 @@ class InvoiceDocumentDownloadTests(TestCase):
         )
         with build_receipt_pdf(self.invoice) as pdf:
             self.assertTrue(pdf.read().startswith(b"%PDF"))
+
+
+class InvoiceBillingPeriodTests(TestCase):
+    """Subscription invoices say which period they bill: in the API and on the PDFs."""
+
+    setUp = InvoicePaymentOptionTests.setUp  # same manager, client, service and draft invoice
+
+    def subscribe(self, start, cycle="MONTHLY"):
+        self.service.service_type = "SUBSCRIPTION"
+        self.service.billing_cycle = cycle
+        self.service.start_date = start
+        self.service.save()
+
+    def fetch(self):
+        return self.api.get(reverse("finance:invoice-detail", args=[self.invoice.pk])).data["billing_period"]
+
+    def test_one_time_invoice_has_no_billing_period(self):
+        self.assertIsNone(self.fetch())
+
+    def test_calendar_month_is_named(self):
+        self.subscribe(date(2026, 11, 1))
+        self.invoice.billing_period_start = date(2026, 12, 1)
+        self.invoice.save()
+        period = self.fetch()
+        self.assertEqual(period["label"], "December 2026")
+        self.assertEqual((period["start"], period["end"]), ("2026-12-01", "2026-12-31"))
+        self.assertEqual(period["cycle"], "Monthly")
+
+    def test_period_anchored_mid_month_shows_its_dates(self):
+        self.subscribe(date(2026, 11, 20))
+        self.invoice.billing_period_start = date(2026, 12, 20)
+        self.invoice.save()
+        self.assertEqual(self.fetch()["label"], "Dec 20, 2026 – Jan 19, 2027")
+
+    def test_yearly_period(self):
+        self.subscribe(date(2026, 11, 18), cycle="YEARLY")
+        self.invoice.billing_period_start = date(2026, 11, 18)
+        self.invoice.save()
+        period = self.fetch()
+        self.assertEqual(period["label"], "Nov 18, 2026 – Nov 17, 2027")
+        self.assertEqual(period["cycle"], "Yearly")
+
+    def test_period_survives_a_moved_service_start(self):
+        self.subscribe(date(2026, 11, 20))
+        self.invoice.billing_period_start = date(2026, 11, 20)
+        self.invoice.save()
+        self.service.start_date = date(2026, 11, 5)
+        self.service.save()
+        self.assertEqual(self.fetch()["label"], "Nov 20 – Dec 19, 2026")
+
+    def test_pdfs_build_with_billing_period(self):
+        self.subscribe(date(2026, 11, 1))
+        self.invoice.billing_period_start = date(2026, 12, 1)
+        self.invoice.status = "PAID"
+        self.invoice.paid_at = timezone.now()
+        self.invoice.save()
+        for build in (build_invoice_pdf, build_receipt_pdf):
+            with self.subTest(build=build.__name__), build(self.invoice) as pdf:
+                self.assertTrue(pdf.read().startswith(b"%PDF"))

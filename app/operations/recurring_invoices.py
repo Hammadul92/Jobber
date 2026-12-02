@@ -65,6 +65,36 @@ def billing_period_for(service, day):
     return start, end
 
 
+def invoice_billing_period(invoice):
+    """(start, end) of the subscription period an invoice bills, or None.
+
+    Only subscription invoices record a period. If the service's start date
+    has moved since, the invoice keeps the period it was issued for.
+    """
+    start = invoice.billing_period_start
+    service = invoice.service
+    if start is None or service is None:
+        return None
+    period = billing_period_for(service, start)
+    if period and period[0] == start:
+        return period
+    return start, _add_months(start, _months_per_period(service)) - timedelta(days=1)
+
+
+def billing_period_label(start, end):
+    """"December 2026" for a whole calendar month, otherwise the date range."""
+    if start.day == 1 and (start.year, start.month) == (end.year, end.month) and \
+            end.day == calendar.monthrange(end.year, end.month)[1]:
+        return f"{start:%B %Y}"
+    if start.year == end.year:
+        return f"{start:%b} {start.day} – {end:%b} {end.day}, {end.year}"
+    return f"{_format_day(start)} – {_format_day(end)}"
+
+
+def billing_cycle_label(service):
+    return "Yearly" if service.billing_cycle == "YEARLY" else "Monthly"
+
+
 def business_today(business):
     """Today's date where the business operates."""
     try:
