@@ -19,6 +19,9 @@ from operations.serializers import QuoteSerializer
 from operations.recurring_invoices import create_auto_invoice_for_service
 from operations.views import create_auto_quote_for_service
 
+# A due date that stays in the future whenever the tests run.
+FUTURE_DUE = date.today() + timedelta(days=45)
+
 
 class PaymentTermDateTests(SimpleTestCase):
     def test_all_terms_use_business_local_calendar_date(self):
@@ -135,7 +138,7 @@ class PaymentTermWorkflowTests(TestCase):
 
     @patch("finance.views.emails.send_invoice_email")
     def test_legacy_invoice_keeps_its_original_due_date(self, send_email):
-        original_date = date(2026, 12, 1)
+        original_date = FUTURE_DUE
         invoice = self.invoice(None, original_date)
         response = self.api.post(reverse("finance:invoice-send-invoice", args=[invoice.pk]))
         self.assertEqual(response.status_code, 200)
@@ -157,10 +160,25 @@ class PaymentTermWorkflowTests(TestCase):
         self.assertEqual(created.status_code, 201, created.data)
         self.assertIsNone(created.data["due_date"])
         custom_date = self.api.post(url, {
-            **payload, "payment_terms": "NET_15", "due_date": "2026-12-01",
+            **payload, "payment_terms": "NET_15", "due_date": FUTURE_DUE.isoformat(),
         }, format="json")
         self.assertEqual(custom_date.status_code, 201, custom_date.data)
-        self.assertEqual(custom_date.data["due_date"], "2026-12-01")
+        self.assertEqual(custom_date.data["due_date"], FUTURE_DUE.isoformat())
+
+    def test_invoice_can_be_created_before_the_quote_is_signed(self):
+        Quote.objects.create(
+            service=self.service, valid_until=date.today() + timedelta(days=5),
+            status="SENT", payment_terms="NET_30", tax_rate=Decimal("5.00"),
+        )
+        created = self.api.post(reverse("finance:invoice-list"), {
+            "business": self.business.pk, "client": self.customer_record.pk,
+            "service": self.service.pk, "payment_terms": "NET_15", "currency": "CAD",
+            "subtotal": "100.00", "tax_rate": "5.00", "tax_amount": "5.00", "total_amount": "105.00",
+        }, format="json")
+        self.assertEqual(created.status_code, 201, created.data)
+        # Without a signed quote the invoice keeps the chosen terms and the service's price.
+        self.assertEqual(created.data["payment_terms"], "NET_15")
+        self.assertEqual(Decimal(created.data["subtotal"]), Decimal("100.00"))
 
     def test_signed_quote_terms_are_inherited_and_cannot_be_overridden(self):
         quote = Quote.objects.create(
@@ -207,10 +225,10 @@ class PaymentTermWorkflowTests(TestCase):
         url = reverse("finance:invoice-detail", args=[invoice.pk])
         response = self.api.patch(url, {"payment_terms": "NET_30"}, format="json")
         self.assertEqual(response.status_code, 400)
-        response = self.api.patch(url, {"due_date": "2026-12-01"}, format="json")
+        response = self.api.patch(url, {"due_date": FUTURE_DUE.isoformat()}, format="json")
         self.assertEqual(response.status_code, 200, response.data)
         invoice.refresh_from_db()
-        self.assertEqual(invoice.due_date, date(2026, 12, 1))
+        self.assertEqual(invoice.due_date, FUTURE_DUE)
 
     @patch("finance.views.emails.send_invoice_email")
     def test_manual_due_date_survives_first_send_and_stays_editable(self, send_email):
@@ -264,16 +282,16 @@ class PaymentTermWorkflowTests(TestCase):
                 invoice.save(update_fields=["status"])
                 response = self.api.patch(
                     reverse("finance:invoice-detail", args=[invoice.pk]),
-                    {"due_date": "2026-12-01"}, format="json",
+                    {"due_date": FUTURE_DUE.isoformat()}, format="json",
                 )
                 self.assertEqual(response.status_code, 400)
 
     @patch("finance.emails.send_branded_email")
     def test_invoice_email_contains_terms_and_fixed_due_date(self, send_email):
-        invoice = self.invoice("NET_30", date(2026, 12, 1))
+        invoice = self.invoice("NET_30", FUTURE_DUE)
         send_invoice_email(invoice)
         self.assertIn("Payment Terms: Net 30 days", send_email.call_args.kwargs["text_body"])
-        self.assertIn("Due Date: 2026-12-01", send_email.call_args.kwargs["text_body"])
+        self.assertIn(f"Due Date: {FUTURE_DUE}", send_email.call_args.kwargs["text_body"])
 
     @patch("operations.emails.send_branded_email")
     def test_quote_email_contains_agreed_terms(self, send_email):

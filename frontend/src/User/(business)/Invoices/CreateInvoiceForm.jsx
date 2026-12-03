@@ -13,6 +13,9 @@ import {
 } from "../../../store";
 import useAlert from "../../../hooks/useAlert";
 
+const hasSignedQuote = (service) =>
+  Boolean(service?.quotations?.some((quote) => quote.status === "SIGNED"));
+
 function FieldLabel({ htmlFor, children }) {
   return (
     <label
@@ -179,14 +182,14 @@ export default function CreateInvoiceForm({
   const serviceOptions =
     !loadingServices && services
       ? services
-          .filter(
-            (service) =>
-              service.status === "ACTIVE" &&
-              service?.quotations.find((quote) => quote.status === "SIGNED"),
-          )
+          // A signed quote is not required: without one the invoice uses the
+          // service's own prices and you choose the payment terms.
+          .filter((service) => service.status !== "CANCELLED")
           .map((service) => ({
             value: service.id,
-            label: `${service.service_name} (${service.client_name} - ${service.street_address})`,
+            label: `${service.service_name} (${service.client_name} - ${service.street_address})${
+              hasSignedQuote(service) ? "" : " · no signed quote"
+            }`,
           }))
       : [];
 
@@ -242,10 +245,10 @@ export default function CreateInvoiceForm({
             >
               <div className="flex-1 overflow-y-auto px-6 py-5">
                 <div className="rounded-2xl border border-blue-100 bg-[#f5f8ff] px-4 py-3 text-[12px] leading-5 text-blue-700">
-                  <strong>Note:</strong> To create an invoice, you must have a
-                  client associated with the service. Only services assigned to
-                  a client will appear in the list below. If you don&apos;t see
-                  a service, make sure it has been set up for a client first.
+                  <strong>Note:</strong> Choose a client to see their services.
+                  When a service has a signed quote, the invoice follows its
+                  prices, tax and payment terms; otherwise it uses the
+                  service&apos;s prices and the payment terms you choose.
                 </div>
 
                 <section className="mt-6">

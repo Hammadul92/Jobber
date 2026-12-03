@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { LuChevronDown } from "react-icons/lu";
 
 /**
@@ -6,11 +6,36 @@ import { LuChevronDown } from "react-icons/lu";
  *
  * sections: [{ title, items: [{ key, label, icon, onSelect, disabledReason, danger }] }]
  * An item with a disabledReason stays visible, greyed out, with the reason under it.
+ * The menu is placed against the viewport, so it stays on screen wherever the
+ * button sits (on phones the button wraps to the left edge).
  */
+const MENU_WIDTH = 320;
+const EDGE_GAP = 8;
+
+function menuPosition(button) {
+  const rect = button.getBoundingClientRect();
+  const viewportWidth = document.documentElement.clientWidth;
+  const viewportHeight = window.innerHeight;
+  const width = Math.min(MENU_WIDTH, viewportWidth - EDGE_GAP * 2);
+  // Line the menu's right edge up with the button's, then keep it on screen.
+  const left = Math.min(
+    Math.max(rect.right - width, EDGE_GAP),
+    viewportWidth - width - EDGE_GAP,
+  );
+  const spaceBelow = viewportHeight - rect.bottom - EDGE_GAP * 2;
+  const spaceAbove = rect.top - EDGE_GAP * 2;
+  // Open upwards only when there is clearly more room above the button.
+  if (spaceBelow < 240 && spaceAbove > spaceBelow) {
+    return { left, width, bottom: viewportHeight - rect.top + EDGE_GAP, maxHeight: spaceAbove };
+  }
+  return { left, width, top: rect.bottom + EDGE_GAP, maxHeight: spaceBelow };
+}
+
 export default function InvoiceActionsMenu({
   label, icon: ButtonIcon, sections, busyLabel, buttonClassName, menuLabel = label,
 }) {
   const [isOpen, setIsOpen] = useState(false);
+  const [position, setPosition] = useState(null);
   const wrapperRef = useRef(null);
   const buttonRef = useRef(null);
 
@@ -31,6 +56,19 @@ export default function InvoiceActionsMenu({
     return () => {
       document.removeEventListener("pointerdown", handlePointerDown);
       document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [isOpen]);
+
+  useLayoutEffect(() => {
+    if (!isOpen) return undefined;
+    const place = () => buttonRef.current && setPosition(menuPosition(buttonRef.current));
+    place();
+    // Capture scrolls of any scrolling parent, not just the window.
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
     };
   }, [isOpen]);
 
@@ -55,11 +93,12 @@ export default function InvoiceActionsMenu({
         />
       </button>
 
-      {isOpen && (
+      {isOpen && position && (
         <div
           role="menu"
           aria-label={menuLabel}
-          className="absolute right-0 z-30 mt-2 w-80 max-w-[calc(100vw-2rem)] rounded-xl border border-gray-200 bg-white p-1.5 text-left shadow-[0_14px_28px_rgba(15,23,42,0.08)]"
+          style={position}
+          className="fixed z-50 overflow-y-auto overscroll-contain rounded-xl border border-gray-200 bg-white p-1.5 text-left shadow-[0_14px_28px_rgba(15,23,42,0.12)]"
         >
           {visibleSections.map((section, index) => (
             <div
@@ -108,7 +147,7 @@ function MenuItem({ item, onSelect }) {
     >
       {Icon && <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${iconColor}`} aria-hidden="true" />}
       <span className="min-w-0">
-        <span className={`block whitespace-nowrap text-sm font-semibold ${labelColor}`}>{label}</span>
+        <span className={`block text-sm font-semibold ${labelColor}`}>{label}</span>
         {disabledReason && <span className="block text-xs leading-5 text-slate-400">{disabledReason}</span>}
       </span>
     </button>

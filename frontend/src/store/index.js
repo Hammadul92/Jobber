@@ -1,6 +1,7 @@
 import { configureStore } from "@reduxjs/toolkit";
 import { setupListeners } from "@reduxjs/toolkit/query";
 import { api } from "./apis/api";
+import { createCrossTabSync } from "./crossTabSync";
 import { userApi } from "./apis/userApi";
 import { businessApi } from "./apis/businessApi";
 import { clientApi } from "./apis/clientApi";
@@ -33,7 +34,7 @@ const store = configureStore({
       immutableCheck: {
         warnAfter: 128,
       },
-    }).concat(api.middleware),
+    }).concat(api.middleware, createCrossTabSync(api)),
 });
 
 setupListeners(store.dispatch);
